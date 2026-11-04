@@ -1,27 +1,17 @@
 # Adaptive Pomodoro
 
-A small Windows-first adaptive Pomodoro timer.  Work earns break credit rather
-than using a fixed break length: one minute of work earns `ratio` minutes of
-break.  The default ratio is 0.30.
+Adaptive Pomodoro is a lightweight Windows desktop timer for balancing focused work with earned breaks.
 
-## Run
+Instead of using fixed Pomodoro intervals, the timer builds break credit while you work. The default setting earns 18 seconds of break for every minute of focus, and you can change that ratio to suit your routine.
 
-```powershell
-py -m pip install -r requirements.txt
-py app.py
-```
+## What it does
 
-The app stores settings and the resumable session in `%APPDATA%\\AdaptivePomodoro`.
-It uses standard-library Tkinter for its UI, `pygame` for MP3 playback, and
-Windows APIs (through `ctypes`) to flash the taskbar when a break is spent.
+- Tracks work time and available break time separately
+- Lets you switch between work and break whenever you need to
+- Keeps your settings and last session between launches
+- Can stay on top, dim while running, and remember its window size and position
+- Plays an alert when a break finishes
 
-## Packaging as an EXE later
+## Download
 
-```powershell
-py -m pip install pyinstaller
-py -m PyInstaller --noconsole --onefile --name AdaptivePomodoro app.py
-```
-
-The included `assets/alarm.wav` is a WAV fallback converted from the project's
-default `alarm.mp3`, so alarms remain playable even when MP3 decoding is not
-available. `build_exe.ps1` bundles both formats automatically.
+Download the Windows executable from the repository's **Releases** page, then run it. No installation is required.
