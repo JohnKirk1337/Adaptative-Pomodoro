@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import re
 import sys
 import time
 import tkinter as tk
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from tkinter import filedialog, messagebox, ttk
 
 # Avoid pygame's startup banner in normal application launches.
@@ -25,8 +27,41 @@ except ImportError:  # The app remains usable without optional MP3 support.
 APP_NAME = "Adaptive Pomodoro"
 APP_DATA = Path(os.getenv("APPDATA", Path.home())) / "AdaptivePomodoro"
 SETTINGS_PATH = APP_DATA / "settings.json"
+GEOMETRY_PATH = APP_DATA / "window-geometry.json"
 SESSION_PATH = APP_DATA / "session.json"
+SESSION_AUTOSAVE_MS = 1000
 MAX_ALARM_SECONDS = 120
+WINDOW_GEOMETRY = re.compile(r"(\d+x\d+)(\+-?\d+|-\d+)(\+-?\d+|-\d+)")
+
+
+def write_json_atomic(path: Path, data: dict | str) -> None:
+    """Flush a complete JSON file before replacing the previous copy."""
+    temporary_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f"{path.stem}-", suffix=".tmp", delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(data, temporary, indent=2)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        if os.name == "nt":
+            replace_existing, write_through = 0x1, 0x8
+            if not ctypes.windll.kernel32.MoveFileExW(
+                str(temporary_path), str(path), replace_existing | write_through
+            ):
+                raise ctypes.WinError()
+        else:
+            temporary_path.replace(path)
+    except OSError:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def resource_path(*parts: str) -> Path:
@@ -79,16 +114,26 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
+        settings = cls()
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            known = {key: value for key, value in data.items() if key in cls.__annotations__}
-            return cls(**known)
-        except (OSError, json.JSONDecodeError, TypeError):
-            return cls()
+            if isinstance(data, dict):
+                known = {key: value for key, value in data.items() if key in cls.__annotations__}
+                settings = cls(**known)
+        except (OSError, ValueError):
+            pass
+        if not isinstance(settings.geometry, str) or not WINDOW_GEOMETRY.fullmatch(settings.geometry):
+            settings.geometry = cls.geometry
+        try:
+            geometry = json.loads(GEOMETRY_PATH.read_text(encoding="utf-8"))
+            if isinstance(geometry, str) and WINDOW_GEOMETRY.fullmatch(geometry):
+                settings.geometry = geometry
+        except (OSError, ValueError):
+            pass
+        return settings
 
     def save(self) -> None:
-        APP_DATA.mkdir(parents=True, exist_ok=True)
-        SETTINGS_PATH.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        write_json_atomic(SETTINGS_PATH, asdict(self))
 
 
 class AdaptivePomodoro(tk.Tk):
@@ -105,13 +150,15 @@ class AdaptivePomodoro(tk.Tk):
         self.running = True
         self.work_seconds = 0.0
         self.break_credit = 0.0
-        self.last_tick = time.monotonic()
+        self.restore_session()
+        self.save_session()
         self.alarm_started: float | None = None
         self.alarm_active = False
         self.pointer_inside = False
         self._save_after: str | None = None
         self._fade_after: str | None = None
-        self._target_alpha = 1.0
+        self._opacity = 100
+        self._target_opacity = 100
         self._moving_window = False
         self._resize_start: tuple[int, int, int, int] | None = None
 
@@ -127,7 +174,6 @@ class AdaptivePomodoro(tk.Tk):
         # reference screenshot, while the resize grip below preserves resizing.
         self.overrideredirect(True)
         self.minsize(300, 260)
-        self.geometry(self.initial_geometry())
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Map>", self.restore_custom_chrome, add="+")
         # bind_all makes these gestures work on labels and controls as well as
@@ -139,14 +185,18 @@ class AdaptivePomodoro(tk.Tk):
         self.bind("<Configure>", self.on_configure)
 
         self._make_widgets()
-        self.restore_session()
         self.apply_window_settings()
+        # Tk can create the Windows wrapper while applying topmost or alpha.
+        # Request the saved position after those attributes are set.
+        self.geometry(self.initial_geometry())
         self.update_ui()
+        self.last_tick = time.monotonic()
         self.after(60, self.tick)
+        self.after(SESSION_AUTOSAVE_MS, self.autosave_session)
 
     def initial_geometry(self) -> str:
         """Apply the size and location preferences independently on launch."""
-        saved = re.fullmatch(r"(\d+x\d+)([+-]\d+)([+-]\d+)", self.settings.geometry)
+        saved = WINDOW_GEOMETRY.fullmatch(self.settings.geometry)
         if not saved:
             return "300x300+100+100"
         size = saved.group(1) if self.settings.remember_size else "300x300"
@@ -235,13 +285,13 @@ class AdaptivePomodoro(tk.Tk):
                 if self.break_credit <= 0:
                     self.break_credit = 0.0
                     self.running = False
+                    self.save_session()
                     self.begin_alarm()
         if self.alarm_active and self.alarm_started and now - self.alarm_started >= MAX_ALARM_SECONDS:
             self.stop_alarm()
         self.update_hover_state()
         self.apply_opacity()
         self.update_ui()
-        self.save_session_debounced()
         self.after(60, self.tick)
 
     @staticmethod
@@ -345,31 +395,32 @@ class AdaptivePomodoro(tk.Tk):
 
     def apply_opacity(self) -> None:
         should_dim = self.settings.always_on_top and self.settings.dim_while_running and self.running and not self.pointer_inside
-        target = self.settings.dim_opacity / 100 if should_dim else 1.0
+        target = int(self.settings.dim_opacity) if should_dim else 100
         self.set_opacity_target(target)
 
-    def set_opacity_target(self, target: float) -> None:
+    def set_opacity_target(self, target: int) -> None:
         """Start one fade only when its destination actually changes."""
-        target = max(.2, min(1.0, target))
-        if abs(target - self._target_alpha) < .001:
+        target = max(20, min(100, target))
+        if target == self._target_opacity:
             return
-        self._target_alpha = target
+        self._target_opacity = target
         if self._fade_after is None:
             self.step_opacity()
 
     def step_opacity(self) -> None:
         """Ease opacity without restarting the animation on every timer tick."""
         self._fade_after = None
+        remaining = self._target_opacity - self._opacity
+        if remaining == 0:
+            return
+        opacity = self._opacity + max(-6, min(6, remaining))
         try:
-            current = float(self.attributes("-alpha"))
-            if abs(current - self._target_alpha) < .015:
-                self.attributes("-alpha", self._target_alpha)
-                return
-            next_alpha = current + (0.06 if self._target_alpha > current else -0.06)
-            self.attributes("-alpha", max(0.2, min(1.0, next_alpha)))
-            self._fade_after = self.after(16, self.step_opacity)
+            self.attributes("-alpha", opacity / 100)
         except tk.TclError:
-            self._fade_after = None
+            return
+        self._opacity = opacity
+        if self._opacity != self._target_opacity:
+            self._fade_after = self.after(16, self.step_opacity)
 
     def update_hover_state(self) -> None:
         """Check the physical pointer so hovering over any child counts as hovering."""
@@ -377,17 +428,16 @@ class AdaptivePomodoro(tk.Tk):
             widget = self.winfo_containing(self.winfo_pointerx(), self.winfo_pointery())
             # String comparison works whether Tk returns a wrapper object or a
             # Tcl pathname for a top-level widget.
-            inside = bool(widget and str(widget.winfo_toplevel()) == str(self))
-            if inside != self.pointer_inside:
-                self.pointer_inside = inside
-                self.apply_opacity()
+            self.pointer_inside = bool(widget and str(widget.winfo_toplevel()) == str(self))
         except tk.TclError:
             pass
 
-    def on_configure(self, _event=None) -> None:
+    def on_configure(self, event) -> None:
+        if event.widget is not self:
+            return
         if self._save_after:
             self.after_cancel(self._save_after)
-        self._save_after = self.after(500, self.save_settings)
+        self._save_after = self.after(500, self.save_window_geometry)
 
     def start_window_move(self, event) -> None:
         self._move_offset = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
@@ -400,6 +450,9 @@ class AdaptivePomodoro(tk.Tk):
 
     def minimize(self) -> None:
         """Minimise a frameless Tk window without leaving native chrome behind."""
+        if self._save_after:
+            self.after_cancel(self._save_after)
+        self.save_window_geometry()
         self.overrideredirect(False)
         self.iconify()
 
@@ -423,46 +476,56 @@ class AdaptivePomodoro(tk.Tk):
         height = max(260, start_height + event.y_root - start_y)
         self.geometry(f"{width}x{height}")
 
-    def save_settings(self) -> None:
+    def save_window_geometry(self) -> None:
         self._save_after = None
-        geometry = self.geometry()
-        match = re.fullmatch(r"(\d+x\d+)([+-]\d+)([+-]\d+)", geometry)
-        old_match = re.fullmatch(r"(\d+x\d+)([+-]\d+)([+-]\d+)", self.settings.geometry)
-        if match and old_match:
-            selected_size = match.group(1) if self.settings.remember_size else old_match.group(1)
-            selected_x = match.group(2) if self.settings.remember_location else old_match.group(2)
-            selected_y = match.group(3) if self.settings.remember_location else old_match.group(3)
-            self.settings.geometry = f"{selected_size}{selected_x}{selected_y}"
-        self.settings.save()
+        if self.state() != "normal":
+            return
+        current = WINDOW_GEOMETRY.fullmatch(self.geometry())
+        previous = WINDOW_GEOMETRY.fullmatch(self.settings.geometry)
+        if not current or not previous:
+            return
+        size = current.group(1) if self.settings.remember_size else previous.group(1)
+        x, y = (current if self.settings.remember_location else previous).group(2, 3)
+        geometry = f"{size}{x}{y}"
+        if geometry == self.settings.geometry:
+            return
+        try:
+            write_json_atomic(GEOMETRY_PATH, geometry)
+        except OSError:
+            return
+        self.settings.geometry = geometry
 
     def session_data(self) -> dict:
         return {"mode": self.mode, "running": self.running, "work_seconds": self.work_seconds, "break_credit": self.break_credit}
 
-    def save_session_debounced(self) -> None:
-        # Session writes are intentionally inexpensive but not done every 60 ms.
-        if int(time.monotonic() * 10) % 10 == 0:
-            self.save_session()
+    def autosave_session(self) -> None:
+        self.save_session()
+        self.after(SESSION_AUTOSAVE_MS, self.autosave_session)
 
-    def save_session(self) -> None:
-        if not self.settings.resume_last_session:
-            return
+    def save_session(self, *, app_running: bool = True) -> None:
         try:
-            APP_DATA.mkdir(parents=True, exist_ok=True)
-            SESSION_PATH.write_text(json.dumps(self.session_data()), encoding="utf-8")
+            write_json_atomic(SESSION_PATH, {**self.session_data(), "app_running": app_running})
         except OSError:
             pass
 
     def restore_session(self) -> None:
-        if not self.settings.resume_last_session:
-            return
         try:
             data = json.loads(SESSION_PATH.read_text(encoding="utf-8"))
-            self.mode = data.get("mode", "work") if data.get("mode") in ("work", "break") else "work"
-            self.running = bool(data.get("running", True))
-            self.work_seconds = max(0.0, float(data.get("work_seconds", 0)))
-            self.break_credit = max(0.0, float(data.get("break_credit", 0)))
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            pass
+            if not isinstance(data, dict):
+                return
+            if not self.settings.resume_last_session and data.get("app_running") is not True:
+                return
+            work_seconds = float(data.get("work_seconds", 0))
+            break_credit = float(data.get("break_credit", 0))
+        except (OSError, TypeError, ValueError, OverflowError):
+            return
+        if not math.isfinite(work_seconds) or not math.isfinite(break_credit):
+            return
+        mode = data.get("mode", "work")
+        self.mode = mode if mode in ("work", "break") else "work"
+        self.running = bool(data.get("running", True))
+        self.work_seconds = max(0.0, work_seconds)
+        self.break_credit = max(0.0, break_credit)
 
     def begin_alarm(self) -> None:
         self.alarm_active = True
@@ -523,8 +586,8 @@ class AdaptivePomodoro(tk.Tk):
 
     def close(self) -> None:
         self.stop_alarm()
-        self.save_settings()
-        self.save_session()
+        self.save_window_geometry()
+        self.save_session(app_running=False)
         self.destroy()
 
     def draw_swap_icon(self) -> None:
@@ -551,7 +614,6 @@ class SettingsDialog(tk.Toplevel):
     def __init__(self, app: AdaptivePomodoro, settings: Settings) -> None:
         super().__init__(app)
         self.app = app
-        self.settings = settings
         self.title("Adaptive Pomodoro settings")
         self.configure(bg="#f4f4f4")
         self.resizable(False, False)
@@ -560,14 +622,14 @@ class SettingsDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.save)
         self.columnconfigure(1, weight=1)
 
-        self.ratio = tk.StringVar(value=str(settings.ratio))
-        self.resume = tk.BooleanVar(value=settings.resume_last_session)
-        self.topmost = tk.BooleanVar(value=settings.always_on_top)
-        self.dim = tk.BooleanVar(value=settings.dim_while_running)
-        self.opacity = tk.IntVar(value=settings.dim_opacity)
-        self.remember_size = tk.BooleanVar(value=settings.remember_size)
-        self.remember_location = tk.BooleanVar(value=settings.remember_location)
-        self.alarm = tk.StringVar(value=settings.alarm_path or "Default alarm.mp3")
+        self.ratio = tk.StringVar(self, value=str(settings.ratio))
+        self.resume = tk.BooleanVar(self, value=settings.resume_last_session)
+        self.topmost = tk.BooleanVar(self, value=settings.always_on_top)
+        self.dim = tk.BooleanVar(self, value=settings.dim_while_running)
+        self.opacity = tk.IntVar(self, value=settings.dim_opacity)
+        self.remember_size = tk.BooleanVar(self, value=settings.remember_size)
+        self.remember_location = tk.BooleanVar(self, value=settings.remember_location)
+        self.alarm = tk.StringVar(self, value=settings.alarm_path or "Default alarm.mp3")
 
         row = 0
         tk.Label(self, text="Work / break ratio", bg="#f4f4f4").grid(row=row, column=0, sticky="w", padx=18, pady=(18, 6))
@@ -633,15 +695,23 @@ class SettingsDialog(tk.Toplevel):
         except ValueError:
             messagebox.showerror("Invalid ratio", "Enter a non-negative number, such as 0.3.", parent=self)
             return
-        self.settings.ratio = ratio
-        self.settings.resume_last_session = self.resume.get()
-        self.settings.always_on_top = self.topmost.get()
-        self.settings.dim_while_running = self.dim.get() if self.topmost.get() else False
-        self.settings.dim_opacity = int(float(self.opacity.get()))
-        self.settings.remember_size = self.remember_size.get()
-        self.settings.remember_location = self.remember_location.get()
-        self.settings.alarm_path = "" if self.alarm.get() == "Default alarm.mp3" else self.alarm.get()
-        self.settings.save()
+        settings = replace(
+            self.app.settings,
+            ratio=ratio,
+            resume_last_session=self.resume.get(),
+            always_on_top=self.topmost.get(),
+            dim_while_running=self.topmost.get() and self.dim.get(),
+            dim_opacity=self.opacity.get(),
+            remember_size=self.remember_size.get(),
+            remember_location=self.remember_location.get(),
+            alarm_path="" if self.alarm.get() == "Default alarm.mp3" else self.alarm.get(),
+        )
+        try:
+            settings.save()
+        except OSError as exc:
+            messagebox.showerror("Could not save settings", str(exc), parent=self)
+            return
+        self.app.settings = settings
         self.app.apply_window_settings()
         self.app.save_session()
         self.destroy()
