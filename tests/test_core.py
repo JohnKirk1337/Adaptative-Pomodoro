@@ -44,7 +44,6 @@ class CoreTests(unittest.TestCase):
             dim_opacity=83,
             remember_size=False,
             remember_location=False,
-            alarm_path="C:/alarms/custom.wav",
             geometry="210x135-22+41",
         )
         settings.save()
@@ -55,7 +54,7 @@ class CoreTests(unittest.TestCase):
             set(json.loads(core.SETTINGS_PATH.read_text(encoding="utf-8"))),
             {
                 "ratio", "resume_last_session", "always_on_top", "dim_while_running",
-                "dim_opacity", "remember_size", "remember_location", "alarm_path", "geometry",
+                "dim_opacity", "remember_size", "remember_location", "alarm_sound", "geometry",
             },
         )
 

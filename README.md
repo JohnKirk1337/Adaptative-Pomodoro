@@ -10,7 +10,8 @@ Instead of using fixed Pomodoro intervals, the timer builds break credit while y
 - Lets you switch between work and break whenever you need to
 - Keeps your settings and last session between launches
 - Can stay on top, dim while running, and remember its window position
-- Plays a WAV alert when a break finishes; custom alarm files must be WAV
+- Lets you choose and preview one of the Windows alarm sounds; the selected alarm repeats for up to two minutes or until dismissed, with a one-shot Exclamation fallback if its WAV is unavailable
+- Flashes the taskbar when a break finishes
 
 ## Run from source
 

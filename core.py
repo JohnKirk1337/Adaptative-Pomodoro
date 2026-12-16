@@ -1,4 +1,4 @@
-"""Timer state, settings, persistence, and alarm playback."""
+"""Timer state, settings, persistence, and system alarm playback."""
 
 from __future__ import annotations
 
@@ -23,6 +23,19 @@ SESSION_PATH = APP_DATA / "session.json"
 SESSION_AUTOSAVE_MS = 1000
 MAX_ALARM_SECONDS = 120
 WINDOW_GEOMETRY = re.compile(r"(\d+x\d+)(\+-?\d+|-\d+)(\+-?\d+|-\d+)")
+ALARM_SOUND_CHOICES = (
+    ("Chimes", "Alarm01.wav"),
+    ("Xylophone", "Alarm02.wav"),
+    ("Chords", "Alarm03.wav"),
+    ("Tap", "Alarm04.wav"),
+    ("Jingle", "Alarm05.wav"),
+    ("Transition", "Alarm06.wav"),
+    ("Descending", "Alarm07.wav"),
+    ("Bounce", "Alarm08.wav"),
+    ("Echo", "Alarm09.wav"),
+    ("Ascending", "Alarm10.wav"),
+)
+ALARM_SOUND_FILES = dict(ALARM_SOUND_CHOICES)
 
 
 def write_json_atomic(path: Path, data: dict | str) -> None:
@@ -65,21 +78,35 @@ def resource_path(*parts: str) -> Path:
     return root.joinpath(*parts)
 
 
-def default_alarm_paths() -> tuple[Path, ...]:
-    """Find the shipped WAV alarm in source and PyInstaller builds."""
-    source_root = Path(__file__).resolve().parent
-    candidates = (
-        resource_path("assets", "alarm.wav"),
-        source_root / "assets" / "alarm.wav",
-        Path.cwd() / "assets" / "alarm.wav",
-        Path(sys.executable).resolve().parent / "assets" / "alarm.wav",
-    )
-    return tuple(dict.fromkeys(candidates))
+def alarm_sound_path(sound_name: str) -> Path | None:
+    """Return the Windows media path for a known alarm sound name."""
+    if not isinstance(sound_name, str):
+        return None
+    filename = ALARM_SOUND_FILES.get(sound_name)
+    if filename is None:
+        return None
+    windows_root = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+    return Path(windows_root) / "Media" / filename
 
 
-def default_alarm_path() -> str:
-    fallback = resource_path("assets", "alarm.wav")
-    return str(next((path for path in default_alarm_paths() if path.is_file()), fallback))
+def alarm_sound_is_readable(sound_name: str) -> bool:
+    """Check that the selected Windows WAV exists and can be opened for reading."""
+    path = alarm_sound_path(sound_name)
+    if path is None:
+        return False
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as sound_file:
+            sound_file.read(1)
+    except OSError:
+        return False
+    return True
+
+
+def available_alarm_sounds() -> tuple[str, ...]:
+    """Return alarm names whose corresponding Windows WAV files are readable."""
+    return tuple(name for name, _filename in ALARM_SOUND_CHOICES if alarm_sound_is_readable(name))
 
 
 @dataclass
@@ -93,7 +120,7 @@ class Settings:
     dim_opacity: int = 72
     remember_size: bool = True
     remember_location: bool = True
-    alarm_path: str = ""
+    alarm_sound: str = "Chimes"
     geometry: str = "210x135+100+100"
 
     @classmethod
@@ -115,11 +142,8 @@ class Settings:
         for name in ("resume_last_session", "always_on_top", "dim_while_running", "remember_size", "remember_location"):
             if not isinstance(getattr(settings, name), bool):
                 setattr(settings, name, getattr(cls(), name))
-        if not isinstance(settings.alarm_path, str) or (
-            settings.alarm_path and Path(settings.alarm_path).suffix.lower() != ".wav"
-        ):
-            # Existing non-WAV choices cannot be played by the Windows WAV API.
-            settings.alarm_path = ""
+        if not isinstance(settings.alarm_sound, str) or settings.alarm_sound not in ALARM_SOUND_FILES:
+            settings.alarm_sound = cls.alarm_sound
         if not isinstance(settings.geometry, str) or not WINDOW_GEOMETRY.fullmatch(settings.geometry):
             settings.geometry = cls.geometry
 
@@ -249,33 +273,49 @@ class PomodoroEngine:
             self._on_alarm()
 
     def _play_alarm(self) -> None:
-        custom_path = Path(self.settings.alarm_path) if self.settings.alarm_path else None
-        candidates = (
-            (custom_path,)
-            if custom_path and custom_path.suffix.lower() == ".wav" and custom_path.is_file()
-            else ()
-        ) + default_alarm_paths()
+        try:
+            import winsound
+        except ImportError:
+            return
 
+        path = alarm_sound_path(self.settings.alarm_sound)
+        try:
+            if path is None or not alarm_sound_is_readable(self.settings.alarm_sound):
+                raise OSError("Selected Windows alarm sound is unavailable")
+            winsound.PlaySound(
+                str(path),
+                winsound.SND_FILENAME
+                | winsound.SND_ASYNC
+                | winsound.SND_LOOP
+                | winsound.SND_NODEFAULT,
+            )
+        except (OSError, RuntimeError):
+            self._play_exclamation_once(winsound)
+
+    def preview_alarm(self, sound_name: str) -> bool:
+        """Play one pass of an available Windows alarm sound for preview."""
+        path = alarm_sound_path(sound_name)
+        if path is None or not alarm_sound_is_readable(sound_name):
+            return False
         try:
             import winsound
 
-            for path in dict.fromkeys(candidates):
-                if not path.is_file():
-                    continue
-                try:
-                    winsound.PlaySound(
-                        str(path),
-                        winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP,
-                    )
-                    break
-                except (OSError, RuntimeError):
-                    continue
-            else:
-                winsound.PlaySound(
-                    "SystemExclamation",
-                    winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_LOOP,
-                )
+            winsound.PlaySound(
+                str(path),
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+            )
+            return True
         except (ImportError, OSError, RuntimeError):
+            return False
+
+    @staticmethod
+    def _play_exclamation_once(winsound) -> None:
+        try:
+            winsound.PlaySound(
+                "SystemExclamation",
+                winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+            )
+        except (OSError, RuntimeError):
             pass
 
     def stop_alarm(self) -> None:
@@ -288,7 +328,7 @@ class PomodoroEngine:
         try:
             import winsound
 
-            winsound.PlaySound(None, winsound.SND_PURGE)
+            winsound.PlaySound(None, 0)
         except (ImportError, OSError, RuntimeError):
             pass
 

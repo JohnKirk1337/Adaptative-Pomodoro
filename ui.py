@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
-    QFileDialog,
     QFrame,
     QFormLayout,
     QHBoxLayout,
@@ -35,6 +35,7 @@ from core import (
     WINDOW_GEOMETRY,
     PomodoroEngine,
     Settings,
+    available_alarm_sounds,
     resource_path,
     write_json_atomic,
 )
@@ -485,8 +486,22 @@ class MainWindow(FramelessWindow):
             ]
 
         try:
-            info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), int(self.winId()), 3 | 12, 12, 0)
-            ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+            # Keep the taskbar button flashing until the user brings this
+            # window forward. The explicit pointer signature avoids truncating
+            # the HWND on 64-bit Windows.
+            flashw_tray = 0x00000002
+            flashw_timernofg = 0x0000000C
+            info = FLASHWINFO(
+                ctypes.sizeof(FLASHWINFO),
+                ctypes.c_void_p(int(self.winId())),
+                flashw_tray | flashw_timernofg,
+                0,
+                0,
+            )
+            flash_window_ex = ctypes.windll.user32.FlashWindowEx
+            flash_window_ex.argtypes = (ctypes.POINTER(FLASHWINFO),)
+            flash_window_ex.restype = ctypes.c_bool
+            flash_window_ex(ctypes.byref(info))
         except (AttributeError, OSError, TypeError, ValueError):
             pass
 
@@ -517,6 +532,20 @@ class SettingsDialog(QDialog):
             "QDialog QCheckBox:disabled, QDialog QLabel:disabled { color: #999999; }"
             "QDialog QLineEdit { color: #222222; background: #ffffff; "
             "border: 1px solid #aaaaaa; border-radius: 3px; padding: 4px; }"
+            "QDialog QComboBox { color: #222222; background: #ffffff; "
+            "border: 1px solid #888888; border-radius: 3px; padding: 3px 28px 3px 6px; "
+            "min-height: 22px; }"
+            "QDialog QComboBox:hover, QDialog QComboBox:focus { border-color: #555555; }"
+            "QDialog QComboBox:disabled { color: #777777; background: #ededed; border-color: #cccccc; }"
+            "QDialog QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; "
+            "width: 22px; border-left: 1px solid #aaaaaa; }"
+            "QDialog QComboBox::down-arrow { image: none; width: 0; height: 0; "
+            "border-left: 5px solid transparent; border-right: 5px solid transparent; "
+            "border-top: 6px solid #333333; }"
+            "QDialog QComboBox::down-arrow:disabled { border-top-color: #999999; }"
+            "QDialog QComboBox QAbstractItemView { color: #222222; background: #ffffff; "
+            "selection-color: #ffffff; selection-background-color: #3478b8; "
+            "border: 1px solid #888888; outline: 0; }"
             "QDialog QPushButton { color: #222222; background: #f7f7f7; "
             "border: 1px solid #aaaaaa; border-radius: 4px; padding: 4px 10px; }"
             "QDialog QPushButton:hover { background: #e6e6e6; }"
@@ -582,18 +611,17 @@ class SettingsDialog(QDialog):
         alarm_layout = QHBoxLayout(alarm_row)
         alarm_layout.setContentsMargins(0, 0, 0, 0)
         alarm_layout.setSpacing(8)
-        alarm_title = QLabel("Alarm sound", alarm_row)
-        self.alarm_label = QLabel(settings.alarm_path or "Default alarm.wav", alarm_row)
-        self.alarm_label.setMinimumWidth(160)
-        self.alarm_label.setToolTip(settings.alarm_path or "Default alarm.wav")
-        self.alarm_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.choose_alarm_button = QPushButton("Choose…", alarm_row)
-        alarm_layout.addWidget(alarm_title)
-        alarm_layout.addWidget(self.alarm_label, 1)
-        alarm_layout.addWidget(self.choose_alarm_button)
+        self.alarm_sound_label = QLabel("Alarm sound", alarm_row)
+        self.alarm_sound_combo = QComboBox(alarm_row)
+        self.alarm_sound_combo.setAccessibleName("Alarm sound")
+        self.alarm_sound_combo.setMinimumContentsLength(12)
+        self.alarm_preview_button = QPushButton("Preview", alarm_row)
+        self.alarm_preview_button.setToolTip("Play the selected alarm sound once.")
+        alarm_layout.addWidget(self.alarm_sound_label)
+        alarm_layout.addWidget(self.alarm_sound_combo, 1)
+        alarm_layout.addWidget(self.alarm_preview_button)
         root.addWidget(alarm_row)
-        self.default_alarm_button = QPushButton("Use default alarm.wav", self)
-        root.addWidget(self.default_alarm_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.refresh_alarm_sounds()
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -605,10 +633,12 @@ class SettingsDialog(QDialog):
 
         self.topmost.toggled.connect(self.refresh_states)
         self.dim.toggled.connect(self.refresh_states)
-        self.choose_alarm_button.clicked.connect(self.choose_alarm)
-        self.default_alarm_button.clicked.connect(self.use_default_alarm)
+        self.alarm_sound_combo.currentIndexChanged.connect(self.stop_alarm_preview)
+        self.alarm_preview_button.clicked.connect(self.preview_alarm)
         self.cancel_button.clicked.connect(self.reject)
         self.save_button.clicked.connect(self.save)
+        self.accepted.connect(self.app.engine.stop_alarm)
+        self.rejected.connect(self.app.engine.stop_alarm)
         self.refresh_states()
 
     def refresh_states(self) -> None:
@@ -618,20 +648,37 @@ class SettingsDialog(QDialog):
         self.opacity.setEnabled(dim)
         self.opacity_label.setEnabled(dim)
 
-    def choose_alarm(self) -> None:
-        filename, _selected_filter = QFileDialog.getOpenFileName(
-            self,
-            "Choose alarm sound",
-            "",
-            "WAV audio (*.wav)",
-        )
-        if filename:
-            self.alarm_label.setText(filename)
-            self.alarm_label.setToolTip(filename)
+    def refresh_alarm_sounds(self) -> None:
+        preferred = self.alarm_sound_combo.currentData() or self.original_settings.alarm_sound
+        available = available_alarm_sounds()
+        previous_signal_state = self.alarm_sound_combo.blockSignals(True)
+        self.alarm_sound_combo.clear()
+        if available:
+            for sound_name in available:
+                self.alarm_sound_combo.addItem(sound_name, sound_name)
+            index = self.alarm_sound_combo.findData(preferred)
+            self.alarm_sound_combo.setCurrentIndex(index if index >= 0 else 0)
+        else:
+            self.alarm_sound_combo.addItem("No readable alarm files")
+        self.alarm_sound_combo.blockSignals(previous_signal_state)
 
-    def use_default_alarm(self) -> None:
-        self.alarm_label.setText("Default alarm.wav")
-        self.alarm_label.setToolTip("Default alarm.wav")
+        enabled = bool(available)
+        self.alarm_sound_label.setEnabled(enabled)
+        self.alarm_sound_combo.setEnabled(enabled)
+        self.alarm_preview_button.setEnabled(enabled)
+        self.alarm_sound_combo.setToolTip(
+            "Choose one of the readable WAV files in the Windows Media folder."
+            if enabled
+            else "No readable Alarm01.wav–Alarm10.wav files were found in the Windows Media folder."
+        )
+
+    def stop_alarm_preview(self, _index: int = -1) -> None:
+        self.app.engine.stop_alarm()
+
+    def preview_alarm(self) -> None:
+        sound_name = self.alarm_sound_combo.currentData()
+        if sound_name and not self.app.engine.preview_alarm(sound_name):
+            self.refresh_alarm_sounds()
 
     def save(self) -> None:
         try:
@@ -648,6 +695,9 @@ class SettingsDialog(QDialog):
             self.ratio.selectAll()
             return
 
+        self.refresh_alarm_sounds()
+        alarm_sound = self.alarm_sound_combo.currentData() or self.original_settings.alarm_sound
+
         settings = replace(
             self.app.settings,
             ratio=ratio,
@@ -656,7 +706,7 @@ class SettingsDialog(QDialog):
             dim_while_running=self.topmost.isChecked() and self.dim.isChecked(),
             dim_opacity=self.opacity.value(),
             remember_location=self.remember_location.isChecked(),
-            alarm_path="" if self.alarm_label.text() == "Default alarm.wav" else self.alarm_label.text(),
+            alarm_sound=alarm_sound,
         )
         try:
             settings.save()
@@ -672,6 +722,7 @@ class SettingsDialog(QDialog):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         # The previous Tk settings window saved when its close button was used.
+        self.app.engine.stop_alarm()
         self.save()
         if self.result() == QDialog.DialogCode.Accepted:
             event.accept()

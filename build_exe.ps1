@@ -2,10 +2,6 @@ $ErrorActionPreference = "Stop"
 
 # Build a no-console one-folder app and a ZIP suitable for Releases.
 $projectRoot = $PSScriptRoot
-$alarmFile = Join-Path $projectRoot "assets\alarm.wav"
-if (-not (Test-Path -LiteralPath $alarmFile)) {
-    throw "The bundled WAV alarm was not found: $alarmFile"
-}
 
 Push-Location $projectRoot
 try {
@@ -14,7 +10,6 @@ try {
         "--name", "Adaptative Podomoro",
         "--icon", "pomodoro.ico",
         "--add-data", "pomodoro.ico;.",
-        "--add-data", "assets\alarm.wav;assets",
         "--hidden-import", "qframelesswindow.titlebar",
         "--hidden-import", "qframelesswindow.windows",
         "--exclude-module", "tkinter",

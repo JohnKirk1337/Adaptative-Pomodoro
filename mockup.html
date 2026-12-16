@@ -120,9 +120,8 @@
           <label class="setting-line">Dim while running <input type="checkbox"></label>
           <label class="setting-line">Resume last session <input type="checkbox" checked></label>
           <label class="setting-line">Remember window position <input type="checkbox" checked></label>
-          <label class="setting-line">Alarm sound <select aria-label="Alarm sound"><option>Default</option><option>Choose a file…</option></select></label>
-          <div class="setting-actions"><button id="defaultAlarm">Use default alarm</button><button id="saveSettings">Done</button></div>
-          <input type="file" id="alarmFile" accept="audio/*" hidden>
+          <div class="setting-line"><span>Alarm sound</span><span><select id="alarmSound" aria-label="Alarm sound"><option>Chimes</option><option>Xylophone</option><option>Chords</option><option>Tap</option><option>Jingle</option><option>Transition</option><option>Descending</option><option>Bounce</option><option>Echo</option><option>Ascending</option></select> <button id="previewAlarm">Preview</button></span></div>
+          <div class="setting-actions"><button id="saveSettings">Done</button></div>
         </section>
         <div class="toast" id="toast" hidden></div>
       </section>
@@ -170,9 +169,7 @@
       $("saveSettings").addEventListener("click", () => { $("settingsPanel").classList.remove("open"); flash("Settings saved"); });
       $("ratioDown").addEventListener("click", () => { ratio = Math.max(0, ratio - .05); $("ratioValue").textContent = ratio.toFixed(2); });
       $("ratioUp").addEventListener("click", () => { ratio = Math.min(2, ratio + .05); $("ratioValue").textContent = ratio.toFixed(2); });
-      $("defaultAlarm").addEventListener("click", () => flash("Default alarm selected"));
-      document.querySelector("select").addEventListener("change", (e) => { if (e.target.value === "Choose a file…") $("alarmFile").click(); });
-      $("alarmFile").addEventListener("change", (e) => { if (e.target.files.length) flash("Alarm file selected"); });
+      $("previewAlarm").addEventListener("click", () => flash(`Previewing ${$("alarmSound").value}`));
       $("resetButton").addEventListener("click", () => {
         work = 0; credit = 0; mode = "work"; running = false;
         $("menu").classList.remove("open"); render(); flash("Timers reset");
