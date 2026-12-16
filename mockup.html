@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adaptive Pomodoro — 210 × 135 mockup</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #191b1d; color: #e9e9e9;
+    }
+    .demo { display: grid; gap: 18px; justify-items: center; }
+    .caption { color: #a9adb1; font-size: 13px; letter-spacing: .02em; }
+    .caption strong { color: #e4e5e6; font-weight: 600; }
+    .preview {
+      width: 630px; height: 405px; position: relative;
+      filter: drop-shadow(0 16px 38px #0009);
+    }
+    /* The fixed 140 × 90 design is shown at 150%, then enlarged for preview. */
+    .window {
+      width: 140px; height: 90px; zoom: 1.5; transform: scale(3); transform-origin: top left;
+      position: absolute; inset: 0 auto auto 0; overflow: hidden;
+      background: #303030; color: #eee; border: 1px solid #444;
+      user-select: none; -webkit-user-select: none;
+    }
+    button { font: inherit; color: inherit; }
+    .topbar {
+      height: 17px; padding: 2px 5px 1px 7px; display: flex; align-items: center;
+      border-bottom: 1px solid #3a3a3a; gap: 3px;
+    }
+    .drag { flex: 1; height: 12px; display: flex; align-items: center; gap: 4px; cursor: move; }
+    .status-dot { width: 5px; height: 5px; border-radius: 50%; background: #83bd92; }
+    .status-dot.paused { background: #9b9b9b; }
+    .mode-name { font-size: 7px; line-height: 1; letter-spacing: .1em; color: #cecece; }
+    .chrome-button {
+      appearance: none; border: 0; background: transparent; color: #8d8d8d;
+      width: 12px; height: 12px; padding: 0; display: grid; place-items: center;
+      line-height: 1; font-size: 11px; cursor: pointer; border-radius: 2px;
+    }
+    .chrome-button:hover, .chrome-button:focus-visible { background: #494949; color: white; outline: none; }
+    .chrome-button.close { font-size: 14px; }
+    .main-row { height: 42px; display: flex; align-items: center; padding: 0 7px 0 7px; gap: 4px; }
+    .time {
+      flex: 1; min-width: 0; height: 39px; display: flex; align-items: center;
+      font-family: "Segoe UI Light", "Segoe UI", sans-serif; font-weight: 300;
+      font-size: 31px; letter-spacing: -1.4px; line-height: 1; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .swap {
+      flex: 0 0 19px; width: 19px; height: 19px; padding: 0; border: 1px solid #565656;
+      border-radius: 5px; background: #353535; color: #c9c9c9; font-size: 12px;
+      cursor: pointer; line-height: 1; transform: rotate(90deg);
+    }
+    .swap:hover { background: #4a4a4a; color: #fff; }
+    .bottom-row { height: 24px; display: flex; align-items: center; padding: 0 7px; gap: 5px; }
+    .secondary {
+      min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 4px;
+      white-space: nowrap; overflow: hidden;
+    }
+    .secondary-label { font-size: 7px; color: #a7a7a7; letter-spacing: .08em; }
+    .secondary-time { font-size: 13px; color: #999; font-weight: 300; font-variant-numeric: tabular-nums; }
+    .toast {
+      position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%);
+      background: #242424ed; border: 1px solid #555; border-radius: 3px;
+      padding: 3px 6px; color: #ddd; font-size: 7px; white-space: nowrap; z-index: 4;
+    }
+    .overlay {
+      display: none; position: absolute; inset: 0; z-index: 3; padding: 7px;
+      background: #303030; overflow: auto;
+    }
+    .overlay.open { display: block; }
+    .overlay-head { height: 14px; display: flex; align-items: center; justify-content: space-between;
+      padding-bottom: 4px; border-bottom: 1px solid #4a4a4a; font-size: 8px; letter-spacing: .08em; }
+    .settings-close { border: 0; background: transparent; color: #aaa; font-size: 13px; padding: 0 1px; cursor: pointer; }
+    .setting-line { min-height: 17px; display: flex; align-items: center; justify-content: space-between; gap: 4px;
+      color: #ccc; font-size: 7px; border-bottom: 1px solid #3a3a3a; }
+    .setting-line button, .setting-line select { color: #ddd; background: #424242; border: 1px solid #5b5b5b; border-radius: 2px; font-size: 7px; padding: 1px 3px; }
+    .setting-line input { accent-color: #b9b9b9; margin: 0; }
+    .setting-actions { display: flex; justify-content: flex-end; gap: 4px; padding-top: 4px; }
+    .setting-actions button { background: #484848; border: 1px solid #626262; border-radius: 2px; color: #eee; font-size: 7px; padding: 2px 5px; cursor: pointer; }
+    .menu {
+      display: none; position: absolute; z-index: 3; right: 3px; top: 15px; width: 73px;
+      padding: 3px; background: #393939; border: 1px solid #555; box-shadow: 0 3px 8px #0008;
+    }
+    .menu.open { display: grid; }
+    .menu button { text-align: left; border: 0; background: transparent; color: #ddd; padding: 4px; font-size: 7px; cursor: pointer; }
+    .menu button:hover { background: #505050; }
+    @media (max-width: 700px) { .preview { transform: scale(.65); transform-origin: top center; margin-bottom: -142px; } }
+  </style>
+</head>
+<body>
+  <main class="demo">
+    <div class="preview" aria-label="Three-times preview of a 210 by 135 pixel timer">
+      <section class="window" id="window" aria-label="Adaptive Pomodoro compact timer">
+        <header class="topbar">
+          <div class="drag" title="Drag to move the desktop window">
+            <span class="status-dot" id="dot"></span><span class="mode-name" id="modeName">FOCUS</span>
+          </div>
+          <button class="chrome-button" id="settingsButton" title="Settings" aria-label="Settings">⚙</button>
+          <button class="chrome-button" id="minimizeButton" title="Minimize" aria-label="Minimize">−</button>
+          <button class="chrome-button close" id="closeButton" title="Close" aria-label="Close">×</button>
+        </header>
+        <div class="main-row">
+          <div class="time" id="mainTime">00:00</div>
+          <button class="swap" id="swapButton" title="Switch between focus and break" aria-label="Switch mode">⇄</button>
+        </div>
+        <div class="bottom-row">
+          <div class="secondary"><span class="secondary-label" id="secondaryLabel">BREAK</span><span class="secondary-time" id="secondaryTime">00:00</span></div>
+        </div>
+        <div class="menu" id="menu" role="menu">
+          <button id="menuSettings">Settings…</button>
+          <button id="resetButton">Reset timers</button>
+        </div>
+        <section class="overlay" id="settingsPanel" aria-label="Timer settings">
+          <div class="overlay-head"><span>SETTINGS</span><button class="settings-close" id="settingsClose" aria-label="Close settings">×</button></div>
+          <label class="setting-line">Break earned per work minute <span><button id="ratioDown" aria-label="Decrease break ratio">−</button> <b id="ratioValue">0.30</b> <button id="ratioUp" aria-label="Increase break ratio">+</button></span></label>
+          <label class="setting-line">Always on top <input type="checkbox" checked></label>
+          <label class="setting-line">Dim while running <input type="checkbox"></label>
+          <label class="setting-line">Resume last session <input type="checkbox" checked></label>
+          <label class="setting-line">Remember window position <input type="checkbox" checked></label>
+          <label class="setting-line">Alarm sound <select aria-label="Alarm sound"><option>Default</option><option>Choose a file…</option></select></label>
+          <div class="setting-actions"><button id="defaultAlarm">Use default alarm</button><button id="saveSettings">Done</button></div>
+          <input type="file" id="alarmFile" accept="audio/*" hidden>
+        </section>
+        <div class="toast" id="toast" hidden></div>
+      </section>
+    </div>
+    <div class="caption"><strong>Fixed 210 × 135 px</strong> window · preview enlarged 3×</div>
+  </main>
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      let mode = "work", running = true, work = 0, credit = 195 * 60 + 7, ratio = .30;
+      let last = performance.now(), toastTimer;
+      const format = (n) => {
+        n = Math.max(0, Math.floor(n));
+        return `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+      };
+      function render() {
+        const primary = mode === "work" ? work : credit;
+        const secondary = mode === "work" ? credit : work;
+        $("mainTime").textContent = format(primary);
+        $("secondaryTime").textContent = format(secondary);
+        $("secondaryLabel").textContent = mode === "work" ? "BREAK" : "WORK";
+        $("modeName").textContent = running ? (mode === "work" ? "FOCUS" : "BREAK") : "PAUSED";
+        $("dot").classList.toggle("paused", !running);
+        $("mainTime").title = running ? "" : "Double click to resume";
+        $("dot").title = running ? "Running" : "Paused — double click timer to resume";
+        $("mainTime").style.color = mode === "work" ? "#eeeeee" : "#b9b9b9";
+      }
+      function togglePause() { running = !running; last = performance.now(); render(); }
+      function swap() { mode = mode === "work" ? "break" : "work"; if (mode === "break" && credit <= 0) running = false; last = performance.now(); render(); }
+      function flash(message) {
+        const toast = $("toast"); toast.textContent = message; toast.hidden = false;
+        clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.hidden = true; }, 1500);
+      }
+      setInterval(() => {
+        const now = performance.now(), elapsed = Math.min((now - last) / 1000, 2); last = now;
+        if (running && mode === "work") { work += elapsed; credit += elapsed * ratio; }
+        else if (running && mode === "break") { credit = Math.max(0, credit - elapsed); if (!credit) { running = false; flash("Break complete"); } }
+        render();
+      }, 250);
+      $("mainTime").addEventListener("dblclick", togglePause);
+      $("swapButton").addEventListener("click", (e) => { e.stopPropagation(); swap(); });
+      $("settingsButton").addEventListener("click", () => { $("menu").classList.toggle("open"); });
+      $("menuSettings").addEventListener("click", () => { $("menu").classList.remove("open"); $("settingsPanel").classList.add("open"); });
+      $("settingsClose").addEventListener("click", () => $("settingsPanel").classList.remove("open"));
+      $("saveSettings").addEventListener("click", () => { $("settingsPanel").classList.remove("open"); flash("Settings saved"); });
+      $("ratioDown").addEventListener("click", () => { ratio = Math.max(0, ratio - .05); $("ratioValue").textContent = ratio.toFixed(2); });
+      $("ratioUp").addEventListener("click", () => { ratio = Math.min(2, ratio + .05); $("ratioValue").textContent = ratio.toFixed(2); });
+      $("defaultAlarm").addEventListener("click", () => flash("Default alarm selected"));
+      document.querySelector("select").addEventListener("change", (e) => { if (e.target.value === "Choose a file…") $("alarmFile").click(); });
+      $("alarmFile").addEventListener("change", (e) => { if (e.target.files.length) flash("Alarm file selected"); });
+      $("resetButton").addEventListener("click", () => {
+        work = 0; credit = 0; mode = "work"; running = false;
+        $("menu").classList.remove("open"); render(); flash("Timers reset");
+      });
+      $("minimizeButton").addEventListener("click", () => flash("Minimize is shown for the desktop app"));
+      $("closeButton").addEventListener("click", () => flash("Close is shown for the desktop app"));
+      document.addEventListener("click", (e) => { if (!$("menu").contains(e.target) && e.target !== $("settingsButton")) $("menu").classList.remove("open"); });
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -9,9 +9,14 @@ Instead of using fixed Pomodoro intervals, the timer builds break credit while y
 - Tracks work time and available break time separately
 - Lets you switch between work and break whenever you need to
 - Keeps your settings and last session between launches
-- Can stay on top, dim while running, and remember its window size and position
-- Plays an alert when a break finishes
+- Can stay on top, dim while running, and remember its window position
+- Plays a WAV alert when a break finishes; custom alarm files must be WAV
+
+## Run from source
+
+Install the runtime dependencies with `python -m pip install -r requirements.txt`, then run `python app.py`.
+The timer UI uses PySide6 and PySideSix-Frameless-Window; `core.py` contains the timer engine and compatible settings/session persistence.
 
 ## Download
 
-Download the Windows executable from the repository's **Releases** page, then run it. No installation is required.
+Download and extract the Windows ZIP from the repository's **Releases** page. Run `Adaptative Podomoro.exe` from the extracted folder; keep the `_internal` folder beside it. The app opens without a console window, and no installation is required.
