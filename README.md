@@ -9,7 +9,7 @@ Instead of using fixed Pomodoro intervals, the timer builds break credit while y
 - Tracks work time and available break time separately
 - Lets you switch between work and break whenever you need to
 - Keeps your settings and last session between launches
-- Can stay on top, dim while running, and remember its window size and position
+- Can stay on top, dim while running, and remember its window position
 - Plays an alert when a break finishes
 
 ## Download
